@@ -24,10 +24,30 @@ Alternativt kan kortet anges i kontrollpanelens YAML:
 type: custom:dsc-lcd-card
 ```
 
-Vid flera DSC-paneler i samma HA, ange ett av områdena på önskad panel med `entity`. Kortet hanterar ingen till- eller frånkoppling; använd den ordinarie HA-larmpanelen eller den fysiska manöverpanelen.
+## Ett kort per larmområde (v1.2.0)
+
+Redigera kortet och välj **Larmområde** i den visuella redigeraren. Lämna **Visa alla områden på vald panel** avstängt. Då visas bara valt områdes egen status och de sektioner som är tilldelade området, inklusive gemensamma sektioner som är tilldelade flera områden. En öppning eller stängning i ett annat, enskilt område styr inte kortets rotation; gemensamma sektioner visas på båda korten. Systemfel och nätspänningsindikering visas på varje kort.
+
+Exempel, separat kort för två områden (använd dina egna entitets-ID:n):
+
+```yaml
+type: custom:dsc-lcd-card
+entity: alarm_control_panel.omrade_1
+```
+
+```yaml
+type: custom:dsc-lcd-card
+entity: alarm_control_panel.omrade_2
+```
+
+Utan `entity` visas alla områden på en entydigt identifierad panel, som tidigare. Vill du välja en viss panel men fortfarande visa alla dess områden, ange `entity` och `all_areas: true`.
+
+Kortet använder områdets `zones`-attribut från integrationen. Vid okänd tilldelning visas inte andra områdens sektioner som reserv. Om hela sektionslistan verkar vara ett reservvärde när flera områden finns, visas i stället **Okänd tilldeln.**. Kontrollera att ITv2 har läst in den verkliga områdeskonfigurationen. På äldre HA-versioner där visuell redigering inte stöds kan YAML användas.
+
+Kortet hanterar ingen till- eller frånkoppling; använd den ordinarie HA-larmpanelen eller den fysiska manöverpanelen.
 
 **Använd aldrig kortet som enda larmövervakning.**
 
 ## Licens och källa
 
-GPL-3.0-or-later. Detta är displaykortet v1.1.0 från [Casca80/dsc-neo-itv2](https://github.com/Casca80/dsc-neo-itv2/blob/c5752d7553cb1b636734729eb9dcbc432d83b6df/www/dsc-lcd-card.js), nu paketerat separat. Integrationen bygger på [LawPauls HA_DSC_Neo_ITv2](https://github.com/LawPaul/HA_DSC_Neo_ITv2). Kortfilen är oförändrad.
+GPL-3.0-or-later. Detta är displaykortet v1.1.0 från [Casca80/dsc-neo-itv2](https://github.com/Casca80/dsc-neo-itv2/blob/c5752d7553cb1b636734729eb9dcbc432d83b6df/www/dsc-lcd-card.js), nu paketerat separat och vidareutvecklat med områdesfiltrering i v1.2.0. Integrationen bygger på [LawPauls HA_DSC_Neo_ITv2](https://github.com/LawPaul/HA_DSC_Neo_ITv2).

@@ -1,4 +1,4 @@
-/* DSC LCD-kort för Home Assistant, v1.1.0. Inga externa beroenden.
+/* DSC LCD-kort för Home Assistant, v1.2.0. Inga externa beroenden.
  *
  * Visar status för alla larmområden och sektioner från integrationen dsc_neo_itv2.
  * Kortet är bara till för visning: det skickar inga kommandon och tar inte emot koder.
@@ -88,6 +88,7 @@
       super();
       this.attachShadow({ mode: "open" });
       this.areas = [];
+      this.panelAreas = []; // samtliga områden från vald panel
       this.zoneIds = new Map(); // sektionsnummer -> entitet
       this.members = new Map(); // område -> sektionsnummer, sparas så att ordningen består utan kontakt
       this.page = null;         // null = viloläge
@@ -100,14 +101,18 @@
     // ---------- Lovelace-gränssnitt ----------
     setConfig(config) {
       if (!config) throw new Error("Konfiguration saknas");
-      if (config.entity !== undefined && !/^alarm_control_panel\.[a-z0-9_]+$/.test(config.entity)) throw new Error("entity måste vara ett larmområde (alarm_control_panel.…)");
+      if (config.entity && !/^alarm_control_panel\.[a-z0-9_]+$/.test(config.entity)) throw new Error("entity måste vara ett larmområde (alarm_control_panel.…)");
+      if (config.all_areas !== undefined && typeof config.all_areas !== "boolean") throw new Error("all_areas måste vara true eller false");
       this.cfg = { ...config };
       this.epoch++;
       this.stopTimers();
       this.areas = [];
+      this.panelAreas = [];
       this.zoneIds.clear();
       this.members.clear();
       this.last.clear();
+      this.labels = new Map();
+      this.turn = 0;
       this.page = this.event = null;
       this.loading = false;
       this.problem = false;
@@ -116,6 +121,19 @@
       this.render();
     }
     static getStubConfig() { return {}; }
+    static getConfigForm() {
+      return {
+        schema: [
+          { name: "entity", selector: { entity: { filter: [{ domain: "alarm_control_panel", integration: "dsc_neo_itv2" }] } } },
+          { name: "all_areas", selector: { boolean: {} } },
+        ],
+        computeLabel: (field) => field.name === "entity" ? "Larmområde" : "Visa alla områden på vald panel",
+        computeHelper: (field) => field.name === "entity"
+          ? "Välj ett område för att bara visa dess egna och gemensamma sektioner."
+          : "Låt vara avstängt för ett kort per område.",
+      };
+    }
+    get areaScoped() { return !!this.cfg?.entity && !this.cfg.all_areas; }
     getCardSize() { return 3; }
     getGridOptions() { return { columns: 12, min_columns: 6, rows: "auto" }; }
     connectedCallback() { this.discover(); this.render(); }
@@ -140,7 +158,7 @@
         const alarms = pick("alarm_control_panel", "partition");
         if (new Set(alarms.map((r) => r.config_entry_id)).size !== 1) throw new Error("ingen entydig installation");
         const find = (uid) => all.find((r) => r.unique_id === uid)?.entity_id;
-        this.areas = alarms.map((r) => {
+        this.panelAreas = alarms.map((r) => {
           const panel = r.unique_id.replace(/_partition_\d+$/, "");
           return {
             number: number(r), name: r.name || r.original_name || `Område ${number(r)}`, entity: r.entity_id,
@@ -148,6 +166,9 @@
             trouble: find(`${panel}_trouble_any`), ac: find(`${panel}_trouble_group_04`),
           };
         });
+        const selected = this.areaScoped ? this.panelAreas.filter((area) => area.entity === this.cfg.entity) : this.panelAreas;
+        if (!selected.length) throw new Error("hittar inte valt larmområde");
+        this.areas = selected;
         this.zoneIds = new Map(pick("binary_sensor", "zone").map((r) => [number(r), r.entity_id]));
         this.loading = this.problem = false;
         this.noticeChanges();
@@ -158,6 +179,25 @@
         this.render();
         this.retryTimer = setTimeout(() => { this.loading = false; this.discover(); }, RETRY_TIME);
       });
+    }
+
+    // I områdesläget är endast den rapporterade områdestilldelningen tillåten.
+    // En gemensam sektion finns i båda områdenas listor. Tilldela aldrig
+    // övriga sektioner till ett område bara för att information saknas.
+    scopedZones() {
+      if (!this.areaScoped) return null;
+      const area = this.areas[0];
+      if (!area || !this.members.has(area.number)) return undefined;
+      const allowed = new Set(this.members.get(area.number));
+      // Äldre ITv2-versioner använder alla zoner i område 1 och inga i övriga
+      // områden som reservvärde innan tilldelningstabellen lästs. Behandla
+      // det tvetydiga mönstret som okänt i stället för att visa fel sektioner.
+      if (area.number === 1 && this.panelAreas.length > 1 && this.zoneIds.size > 0
+          && [...this.zoneIds.keys()].every((n) => allowed.has(n))
+          && this.panelAreas.filter((a) => a.number !== 1).every((a) => !this.members.get(a.number)?.length)) {
+        return undefined;
+      }
+      return allowed;
     }
 
     // ---------- Status ----------
@@ -205,20 +245,29 @@
     pages() {
       if (!this.areas.length) return [{ key: "none", lines: ["DSC Neo", this.problem ? "Hittar ej larmet" : "Ansluter..."] }];
       const list = [], placed = new Set();
+      // Läs även övriga områdens tilldelningslistor för att upptäcka
+      // reservvärdet, men visa aldrig deras status eller sektioner här.
+      if (this.areaScoped) this.panelAreas.forEach((area) => this.areaState(area));
       const states = this.areas.map((area) => this.areaState(area));
       const online = states.some((s) => s.online);
+      const allowed = this.scopedZones();
       this.areas.forEach((area, i) => {
         const home = `area-${area.number}`, state = states[i];
         list.push({ key: home, area: home, lines: [area.name, state.text], alarm: state.alarm });
         if (state.ok && this.read(area.memory)) list.push({ key: `memory-${area.number}`, area: home, lines: [area.name, "Larm i minnet"] });
         for (const n of this.members.get(area.number) || []) {
-          if (!this.zoneIds.has(n)) continue;
+          if (!this.zoneIds.has(n) || (this.areaScoped && !allowed?.has(n))) continue;
           placed.add(n);
           list.push({ key: `zone-${area.number}-${n}`, area: home, zone: n, open: online && this.read(this.zoneIds.get(n)) === true, lines: this.zonePage(n, online) });
         }
       });
-      // Sektioner som integrationen inte har knutit till något område visas ändå.
-      for (const n of this.zoneIds.keys()) if (!placed.has(n)) list.push({ key: `zone-x-${n}`, zone: n, open: online && this.read(this.zoneIds.get(n)) === true, lines: this.zonePage(n, online) });
+      // Hela panelens läge behåller den gamla systemöversikten. I valt
+      // område får okända eller ej tilldelade sektioner inte läcka in.
+      if (!this.areaScoped) {
+        for (const n of this.zoneIds.keys()) if (!placed.has(n)) list.push({ key: `zone-x-${n}`, zone: n, open: online && this.read(this.zoneIds.get(n)) === true, lines: this.zonePage(n, online) });
+      } else if (allowed === undefined && online) {
+        list.push({ key: "membership-unknown", area: `area-${this.areas[0].number}`, lines: ["Sektioner", "Okänd tilldeln."] });
+      }
       const word = (id, bad, good) => { const v = online ? this.read(id) : undefined; return v === undefined ? "Okänt" : v ? bad : good; };
       list.push({ key: "trouble", lines: ["Systemfel", word(this.areas[0].trouble, "Fel finns", "Inga fel")] });
       list.push({ key: "ac", lines: ["Nätspänning", word(this.areas[0].ac, "Avbrott", "OK")] });
@@ -228,9 +277,22 @@
     // En sektion som öppnas visas direkt, även om någon bläddrar. När den stängs visas det bara i viloläge.
     // Efter kontaktbortfall är det tidigare läget okänt, då räknas inget som en ny händelse.
     noticeChanges() {
+      if (this.areaScoped) this.panelAreas.forEach((area) => this.areaState(area));
       const states = this.areas.map((a) => this.areaState(a));
       const online = states.some((s) => s.online), alarm = states.some((s) => s.alarm);
+      const allowed = this.scopedZones();
+      if (this.areaScoped) {
+        // En händelse från en sektion som har flyttats bort får inte
+        // ligga kvar i vilovyn eller blockera rotationen.
+        for (const n of this.last.keys()) if (!allowed?.has(n)) this.last.delete(n);
+        if (this.event !== null && !allowed?.has(this.event)) {
+          clearTimeout(this.eventTimer);
+          this.event = null;
+          this.turn = 0;
+        }
+      }
       for (const [n, id] of this.zoneIds) {
+        if (this.areaScoped && !allowed?.has(n)) continue;
         const now = online ? this.read(id) : undefined, before = this.last.get(n);
         this.last.set(n, now);
         if (now === undefined || before === undefined || now === before || alarm) continue;
@@ -341,6 +403,6 @@
   if (!customElements.get("dsc-lcd-card")) customElements.define("dsc-lcd-card", DscLcdCard);
   window.customCards = window.customCards || [];
   if (!window.customCards.some((c) => c.type === "dsc-lcd-card")) {
-    window.customCards.push({ type: "dsc-lcd-card", name: "DSC LCD", description: "Visar status för larmområden och sektioner från DSC Neo ITv2" });
+    window.customCards.push({ type: "dsc-lcd-card", name: "DSC LCD", description: "Visar valt larmområde med egna och gemensamma sektioner", documentationURL: "https://github.com/Casca80/dsc-lcd-card" });
   }
 })();
