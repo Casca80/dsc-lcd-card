@@ -5,7 +5,7 @@ Ett fristående LCD-inspirerat statuskort för [DSC Neo ITv2](https://github.com
 - Hittar larmområden och sektioner automatiskt via integrationen.
 - Visar till-/frånkoppling, öppna sektioner, fel och nätspänningsindikering.
 - Bläddringsknappar och automatisk visning av sektionshändelser.
-- Inga externa JavaScript-beroenden. Kortet är för visning, inte för att styra larmet.
+- Inga externa JavaScript-beroenden. Minimal layout visar status; Full layout har en HS2LCD-inspirerad knappsats med kod och bekräftelse.
 
 ## Installation
 
@@ -24,7 +24,7 @@ Alternativt kan kortet anges i kontrollpanelens YAML:
 type: custom:dsc-lcd-card
 ```
 
-## Ett kort per larmområde (v1.2.0)
+## Ett kort per larmområde
 
 Redigera kortet och välj **Larmområde** i den visuella redigeraren. Lämna **Visa alla områden på vald panel** avstängt. Då visas bara valt områdes egen status och de sektioner som är tilldelade området, inklusive gemensamma sektioner som är tilldelade flera områden. En öppning eller stängning i ett annat, enskilt område styr inte kortets rotation; gemensamma sektioner visas på båda korten. Systemfel och nätspänningsindikering visas på varje kort.
 
@@ -44,10 +44,27 @@ Utan `entity` visas alla områden på en entydigt identifierad panel, som tidiga
 
 Kortet använder områdets `zones`-attribut från integrationen. Vid okänd tilldelning visas inte andra områdens sektioner som reserv. Om hela sektionslistan verkar vara ett reservvärde när flera områden finns, visas i stället **Okänd tilldeln.**. Kontrollera att ITv2 har läst in den verkliga områdeskonfigurationen. På äldre HA-versioner där visuell redigering inte stöds kan YAML användas.
 
-Kortet hanterar ingen till- eller frånkoppling; använd den ordinarie HA-larmpanelen eller den fysiska manöverpanelen.
+## Layout (v1.3.0)
+
+Välj **Layout: Minimal – LCD** för det gamla statuskortet, eller **Full – LCD och knappsats** för den HS2LCD-inspirerade layouten med knappar. Områdesvalet styr både displayen och knappsatsen. Med **Visa alla områden på vald panel** blir knappsatsen global: alla visade områden omfattas av åtgärden. Ett område som redan har begärt läge behöver inte få ett nytt kommando. Bläddring på displayen ändrar inte knappsatsens tillhörighet.
+
+```yaml
+type: custom:dsc-lcd-card
+entity: alarm_control_panel.omrade_1
+layout: full
+all_areas: false
+```
+
+- Ange din 4- eller 6-siffriga larmkod, välj Skalskydd, Tillkoppla eller Frånkoppla och bekräfta exakt vilka områden begäran gäller. `*` raderar koden; `#` väljer frånkoppling.
+- Kod lagras inte i kortets konfiguration eller webbläsarlagring, och raderas vid bekräftelse, avbrott, kontaktbortfall eller efter 25 sekunder. Home Assistants tjänsteanrop kan däremot hamna i loggar/historik; se integrationsguiden för hantering av koder.
+- Knappsatsen skickar vanliga HA-tjänsteanrop, inte råa knapptryckningar till panelen. Brand-, hjälp- och överfallsknappar samt övriga ej implementerade funktioner är inaktiva.
+- Efter en begäran visas inväntad status från panelen. Vid fel, timeout eller delvis lyckad global begäran: kontrollera varje områdes faktiska status. Inga automatiska omförsök.
+- Den globala funktionen kräver giltig status för alla valda områden och en kod som är behörig i dem.
+
+Detta är inte en fullständig fysisk manöverpanel. Behåll den fysiska panelen och ordinarie larmövervakningen.
 
 **Använd aldrig kortet som enda larmövervakning.**
 
 ## Licens och källa
 
-GPL-3.0-or-later. Detta är displaykortet v1.1.0 från [Casca80/dsc-neo-itv2](https://github.com/Casca80/dsc-neo-itv2/blob/c5752d7553cb1b636734729eb9dcbc432d83b6df/www/dsc-lcd-card.js), nu paketerat separat och vidareutvecklat med områdesfiltrering i v1.2.0. Integrationen bygger på [LawPauls HA_DSC_Neo_ITv2](https://github.com/LawPaul/HA_DSC_Neo_ITv2).
+GPL-3.0-or-later. Detta är displaykortet v1.1.0 från [Casca80/dsc-neo-itv2](https://github.com/Casca80/dsc-neo-itv2/blob/c5752d7553cb1b636734729eb9dcbc432d83b6df/www/dsc-lcd-card.js), nu paketerat separat och vidareutvecklat med områdesfiltrering i v1.2.0 och valbar knappsats i v1.3.0. Integrationen bygger på [LawPauls HA_DSC_Neo_ITv2](https://github.com/LawPaul/HA_DSC_Neo_ITv2).

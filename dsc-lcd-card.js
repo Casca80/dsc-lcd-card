@@ -1,7 +1,7 @@
-/* DSC LCD-kort för Home Assistant, v1.2.0. Inga externa beroenden.
+/* DSC LCD-kort för Home Assistant, v1.3.0. Inga externa beroenden.
  *
  * Visar status för alla larmområden och sektioner från integrationen dsc_neo_itv2.
- * Kortet är bara till för visning: det skickar inga kommandon och tar inte emot koder.
+ * Minimal visar status. Full använder Home Assistants larmtjänster med kod och bekräftelse.
  */
 (() => {
   "use strict";
@@ -45,6 +45,12 @@
     arming: "Utpassering", pending: "Inpassering", triggered: "*** LARM ***", disarming: "Frånkopplar",
   };
   const IDLE_TIME = 60000, RETRY_TIME = 30000, EVENT_TIME = 10000, ROTATE_TIME = 3000;
+  const PIN_TIME = 25000, REQUEST_TIME = 60000;
+  const ACTIONS = {
+    home: { service: "alarm_arm_home", label: "Skalskydd", state: "armed_home", feature: 1 },
+    away: { service: "alarm_arm_away", label: "Tillkoppla", state: "armed_away", feature: 2 },
+    disarm: { service: "alarm_disarm", label: "Frånkoppla", state: "disarmed", feature: 0 },
+  };
   const arrow = (d) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
 
   // Driftindikationer, uppifrån och ned som på manöverpanelen
@@ -83,6 +89,38 @@
     .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
     @media (max-width:420px){.row{gap:7px}button{width:44px}.lamps{gap:2px}.lamp{width:17px;height:17px}}`;
 
+
+  const FULL_CSS = `
+    ha-card.full{padding:10px 6px;background:none;border:0;box-shadow:none}
+    .full .case{box-sizing:border-box;max-width:570px;margin:auto;padding:5.5% 5% 4%;border:1px solid #bec5c9;border-radius:20% / 25%;
+      background:linear-gradient(160deg,#fafbfc,#e8ebee 48%,#dce1e4);box-shadow:0 6px 12px #0005,inset 0 2px 3px #fff,inset 0 -3px 4px #b5bec4;
+      color:#27313a;font-family:Arial,sans-serif}
+    .full .scope{box-sizing:border-box;max-width:570px;margin:0 auto 10px;text-align:center;padding:6px 12px;border:1px solid #7d858a;border-radius:22px;color:var(--primary-text-color,#333);font-weight:600;overflow-wrap:anywhere}
+    .full .row{margin:auto;gap:12px;max-width:85%}
+    .full .lcd{padding:3% 3%;border-radius:5px;border:2px solid #7b9da9}
+    .full .lamp{width:15px;height:15px}
+    .full .light-strip{height:5px;max-width:40%;margin:12px auto 10px;border-radius:3px;background:#1a68fa;box-shadow:0 0 6px #247dff;opacity:.8}
+    .full .divider{height:2px;background:#c1cbd0;box-shadow:0 1px 1px white;margin:0 -4% 12px}
+    .full .controls{display:grid;grid-template-columns:repeat(2,minmax(0,.72fr)) repeat(3,minmax(0,1.05fr)) minmax(0,1.45fr);gap:clamp(4px,1.4vw,14px);align-items:center}
+    .full .controls button{box-sizing:border-box;width:100%;height:auto;min-height:32px;aspect-ratio:1.55;border:1px solid #8195a1;border-radius:999px;
+      font-size:clamp(13px,3vw,20px);font-weight:700;box-shadow:0 2px 2px #0004,inset 0 1px 2px #fff}
+    .full .controls button svg{width:18px;height:18px;stroke-width:2}
+    .full .controls button:disabled{opacity:.42;cursor:default;filter:none;transform:none}
+    .full .controls .digit{font-size:clamp(15px,3vw,23px)}
+    .full .controls .functions{grid-area:1 / 6 / span 4 / span 1;display:grid;align-self:stretch;gap:4px;grid-template-rows:repeat(5,minmax(0,1fr))}
+    .full .controls .functions button{aspect-ratio:auto;min-height:25px;height:100%}
+    .full .controls .action{font-size:clamp(9px,1.9vw,13px);line-height:1.05;padding:2px}
+    .full .controls .blank{min-height:1px}
+    .full .feedback{margin:10px 0 0;text-align:center;font-size:12px;line-height:1.35;overflow-wrap:anywhere}
+    .full .masked{font-size:16px;letter-spacing:3px;font-weight:bold;min-height:1.25em}
+    .full .confirmation{margin-top:8px;font-size:12px;text-align:center;font-weight:600}
+    .full .confirm-row{display:flex;justify-content:center;gap:8px;margin-top:8px}
+    .full .confirm-row button{height:36px;width:auto;min-width:80px;padding:0 12px;border-radius:12px;font-size:12px;display:inline-grid}
+    .full .confirm-row [hidden]{display:none}
+    .full .note{text-align:center;font-size:10px;color:#51616a;margin-top:8px}
+    @media(max-width:420px){.full .case{padding:5% 4% 4%;border-radius:12% / 15%}.full .controls{gap:5px}.full .row{max-width:94%;gap:6px}.full .controls button{min-height:29px}}
+  `;
+
   class DscLcdCard extends HTMLElement {
     constructor() {
       super();
@@ -96,6 +134,10 @@
       this.turn = 0;            // plats i växlingen mellan öppna sektioner
       this.last = new Map();    // sektionsnummer -> senast kända läge
       this.epoch = 0;
+      this.pin = "";
+      this.confirmAction = null;
+      this.pending = null;
+      this.commandMessage = "";
     }
 
     // ---------- Lovelace-gränssnitt ----------
@@ -103,9 +145,13 @@
       if (!config) throw new Error("Konfiguration saknas");
       if (config.entity && !/^alarm_control_panel\.[a-z0-9_]+$/.test(config.entity)) throw new Error("entity måste vara ett larmområde (alarm_control_panel.…)");
       if (config.all_areas !== undefined && typeof config.all_areas !== "boolean") throw new Error("all_areas måste vara true eller false");
-      this.cfg = { ...config };
+      if (config.layout !== undefined && !["minimal", "full"].includes(config.layout)) throw new Error("layout måste vara minimal eller full");
+      this.cfg = { layout: "minimal", ...config };
       this.epoch++;
       this.stopTimers();
+      this.clearPIN();
+      this.pending = null;
+      this.commandMessage = "";
       this.areas = [];
       this.panelAreas = [];
       this.zoneIds.clear();
@@ -126,19 +172,23 @@
         schema: [
           { name: "entity", selector: { entity: { filter: [{ domain: "alarm_control_panel", integration: "dsc_neo_itv2" }] } } },
           { name: "all_areas", selector: { boolean: {} } },
+          { name: "layout", default: "minimal", selector: { select: { options: [{value: "minimal", label: "Minimal – LCD"}, {value: "full", label: "Full – LCD och knappsats"}] } } },
         ],
-        computeLabel: (field) => field.name === "entity" ? "Larmområde" : "Visa alla områden på vald panel",
-        computeHelper: (field) => field.name === "entity"
-          ? "Välj ett område för att bara visa dess egna och gemensamma sektioner."
-          : "Låt vara avstängt för ett kort per område.",
+        computeLabel: (field) => ({entity: "Larmområde", all_areas: "Visa alla områden på vald panel", layout: "Layout"})[field.name],
+        computeHelper: (field) => ({
+          entity: "Välj ett område för att bara visa dess egna och gemensamma sektioner.",
+          all_areas: "Visa hela panelen. I full layout styr knappsatsen då alla visade områden.",
+          layout: "Full ger till- och frånkoppling med användarkod och bekräftelse.",
+        })[field.name],
       };
     }
     get areaScoped() { return !!this.cfg?.entity && !this.cfg.all_areas; }
-    getCardSize() { return 3; }
+    get fullLayout() { return this.cfg?.layout === "full"; }
+    getCardSize() { return this.fullLayout ? 6 : 3; }
     getGridOptions() { return { columns: 12, min_columns: 6, rows: "auto" }; }
     connectedCallback() { this.discover(); this.render(); }
-    disconnectedCallback() { this.stopTimers(); this.last.clear(); this.page = this.event = null; this.loading = false; this.epoch++; }
-    set hass(hass) { this._hass = hass; this.discover(); this.noticeChanges(); this.render(); }
+    disconnectedCallback() { this.stopTimers(); this.clearPIN(); this.pending = null; this.last.clear(); this.page = this.event = null; this.loading = false; this.epoch++; }
+    set hass(hass) { this._hass = hass; this.discover(); this.noticeChanges(); this.checkCommandStatus(); this.render(); }
 
     // Hittar den lokala integrationens områden och sektioner. Finns flera larm anges ett av dess områden som entity.
     discover() {
@@ -353,7 +403,7 @@
       this.render();
     }
     stopTimers() {
-      [this.idleTimer, this.retryTimer, this.eventTimer, this.rotateTimer].forEach(clearTimeout);
+      [this.idleTimer, this.retryTimer, this.eventTimer, this.rotateTimer, this.pinTimer, this.requestTimer].forEach(clearTimeout);
       this.rotateTimer = null;
     }
 
@@ -365,6 +415,104 @@
       return active;
     }
 
+    // ---------- Full knappsats ----------
+    // Never use a saved PIN. Only the card's already-discovered DSC area's
+    // entities are targets; arrow navigation does not change control scope.
+    clearPIN() { this.pin = ""; this.confirmAction = null; clearTimeout(this.pinTimer); }
+    requestTargets(action) {
+      if (!this.fullLayout || this.preview || !ACTIONS[action] || !this.areas.length || this._hass?.connected === false
+          || typeof this._hass?.callService !== "function") return null;
+      const spec = ACTIONS[action], rows = this.areas.map((a) => ({a, status: this.areaState(a), entity: this._hass?.states?.[a.entity]}));
+      // Require a genuine, online status for every included area. Never
+      // start a global action while an area is unavailable.
+      if (rows.some((r) => !r.status.ok || !r.entity)) return null;
+      const targets = rows.filter((r) => r.entity.state !== spec.state);
+      if (action !== "disarm" && targets.some((r) => r.entity.state !== "disarmed" || r.status.ready !== true
+          || !(Number(r.entity.attributes?.supported_features) & spec.feature))) return null;
+      return targets.map((r) => r.a.entity);
+    }
+    inputKey(key) {
+      if (!this.fullLayout || this.preview || this.pending || !this.areas.length) return;
+      if (key === "*") { this.clearPIN(); this.commandMessage = ""; this.render(); return; }
+      if (key === "#") { this.selectAction("disarm"); return; }
+      if (!/^\d$/.test(key) || this.confirmAction || !this.areas.every((a) => this.areaState(a).ok)) return;
+      if (this.pin.length < 6) this.pin += key;
+      this.commandMessage = "";
+      clearTimeout(this.pinTimer);
+      this.pinTimer = setTimeout(() => { this.clearPIN(); this.commandMessage = "Koden raderad"; this.render(); }, PIN_TIME);
+      this.render();
+    }
+    selectAction(action) {
+      if (this.pending || this.confirmAction) return;
+      const targets = this.requestTargets(action);
+      if (!targets) { this.clearPIN(); this.commandMessage = "Kontrollera status och att valt område är klart"; this.render(); return; }
+      if (!targets.length) { this.clearPIN(); this.commandMessage = "Alla valda områden har redan begärt läge"; this.render(); return; }
+      if (!/^\d{4}$|^\d{6}$/.test(this.pin)) { this.commandMessage = "Ange 4 eller 6 siffror"; this.render(); return; }
+      this.confirmAction = { action, targets };
+      this.commandMessage = "";
+      clearTimeout(this.pinTimer);
+      this.pinTimer = setTimeout(() => { this.clearPIN(); this.commandMessage = "Koden raderad"; this.render(); }, PIN_TIME);
+      this.render();
+    }
+    cancelAction() { this.clearPIN(); this.commandMessage = "Avbrutet"; this.render(); }
+    async commitAction() {
+      const confirmed = this.confirmAction;
+      if (this.pending || !confirmed) return;
+      const targets = this.requestTargets(confirmed.action);
+      if (!targets || targets.join(",") !== confirmed.targets.join(",") || !/^\d{4}$|^\d{6}$/.test(this.pin)) {
+        this.clearPIN(); this.commandMessage = "Status har ändrats. Börja om."; this.render(); return;
+      }
+      const code = this.pin, spec = ACTIONS[confirmed.action], scope = this.areas.map((a) => a.entity);
+      this.clearPIN();
+      const request = { expected: spec.state, targets: scope };
+      this.pending = request;
+      this.commandMessage = "Skickar begäran…";
+      this.render();
+      this.requestTimer = setTimeout(() => {
+        if (this.pending !== request) return;
+        this.pending = null; this.commandMessage = "Ingen full statusbekräftelse. Kontrollera alla valda områden."; this.render();
+      }, REQUEST_TIME);
+      try {
+        await this._hass.callService("alarm_control_panel", spec.service, { code }, { entity_id: targets });
+        if (this.pending === request) { this.commandMessage = "Begäran skickad – inväntar panelstatus"; this.checkCommandStatus(); this.render(); }
+      } catch {
+        if (this.pending === request) {
+          this.pending = null; clearTimeout(this.requestTimer);
+          this.commandMessage = "Begäran misslyckades. Kontrollera alla valda områden."; this.render();
+        }
+      }
+    }
+    checkCommandStatus() {
+      if (!this.fullLayout || !this.areas.length) return;
+      if (this.areas.some((a) => !this.areaState(a).ok)) {
+        if (this.pin || this.confirmAction) { this.clearPIN(); this.commandMessage = "Kontakten bröts. Koden raderad."; }
+        if (this.pending) {
+          this.pending = null; clearTimeout(this.requestTimer);
+          this.commandMessage = "Kontakt bruten. Kontrollera panelen.";
+        }
+        return;
+      }
+      if (this.pending && this.pending.targets.every((id) => this._hass?.states?.[id]?.state === this.pending.expected)) {
+        this.pending = null; clearTimeout(this.requestTimer);
+        this.commandMessage = "HA visar begärd status för alla valda områden";
+      }
+    }
+    renderKeypad() {
+      if (!this.fullLayout || !this._el?.scope) return;
+      const $ = (selector) => this.shadowRoot.querySelector(selector);
+      const names = this.areas.map((a) => a.name);
+      this._el.scope.textContent = names.length > 1 ? "Global · " + names.join(" + ") : names[0] || "Inget område";
+      $(".masked").textContent = this.pin ? "•".repeat(this.pin.length) : "";
+      $(".message").textContent = this.commandMessage;
+      const c = this.confirmAction;
+      $(".confirmation").textContent = c ? "Bekräfta " + ACTIONS[c.action].label + " · " + this.areas.filter((a) => c.targets.includes(a.entity)).map((a) => a.name).join(" + ") : "";
+      $("[data-confirm]").hidden = !c;
+      $("[data-cancel]").hidden = !c;
+      const ready = this.areas.length > 0 && this.areas.every((a) => this.areaState(a).ok);
+      this.shadowRoot.querySelectorAll("[data-digit]").forEach((el) => { el.disabled = !ready || this.preview || !!this.pending || !!c; });
+      this.shadowRoot.querySelectorAll("[data-action]").forEach((el) => { el.disabled = this.preview || !!this.pending || !!c || !this.requestTargets(el.dataset.action)?.length; });
+    }
+
     // ---------- Visning ----------
     view() {
       const pages = this.pages(), page = pages[this.pageIndex(pages)];
@@ -372,17 +520,41 @@
     }
 
     build() {
-      this.shadowRoot.innerHTML = `<style>${CSS}</style><ha-card><div class="row">
-        <button type="button" data-step="-1" aria-label="Föregående">${arrow("M16 4 7 12l9 8")}</button>
-        <div class="lcd" aria-hidden="true"><svg viewBox="0 0 95 ${(ROW_PITCH + 8 * DOT_H).toFixed(2)}"><path class="ghost"/><path class="ink"/></svg></div>
-        <div class="lamps">${Object.keys(LAMPS).map((n) => `<div class="lamp ${n}" data-lamp="${n}" role="img"><svg viewBox="0 0 24 24" aria-hidden="true">${LAMP_ICONS[n]}</svg></div>`).join("")}</div>
-        <button type="button" data-step="1" aria-label="Nästa">${arrow("m8 4 9 8-9 8")}</button>
-        <div class="sr" role="status" aria-live="polite"></div></div></ha-card>`;
+      const lcd = `<div class="lcd" aria-hidden="true"><svg viewBox="0 0 95 ${(ROW_PITCH + 8 * DOT_H).toFixed(2)}"><path class="ghost"/><path class="ink"/></svg></div>
+        <div class="lamps">${Object.keys(LAMPS).map((n) => `<div class="lamp ${n}" data-lamp="${n}" role="img"><svg viewBox="0 0 24 24" aria-hidden="true">${LAMP_ICONS[n]}</svg></div>`).join("")}</div>`;
+      const prev = `<button type="button" data-step="-1" aria-label="Föregående">${arrow("M16 4 7 12l9 8")}</button>`;
+      const next = `<button type="button" data-step="1" aria-label="Nästa">${arrow("m8 4 9 8-9 8")}</button>`;
+      const sr = `<div class="sr" role="status" aria-live="polite"></div>`;
+      if (!this.fullLayout) {
+        this.shadowRoot.innerHTML = `<style>${CSS}</style><ha-card><div class="row">${prev}${lcd}${next}${sr}</div></ha-card>`;
+      } else {
+        const digits = (keys) => keys.map((k) => `<button type="button" class="digit" data-digit="${k}" aria-label="${k === "*" ? "Radera kod" : k === "#" ? "Frånkoppla" : k}">${k}</button>`).join("");
+        const off = (symbol, text) => `<button type="button" disabled aria-label="${text} – ej tillgänglig" title="${text} – ej tillgänglig">${symbol}</button>`;
+        const controls = `
+          ${prev}${next}${digits(["1","2","3"])}
+          ${off("♨","Brand")}${off("♨","Brand")}${digits(["4","5","6"])}
+          ${off("+","Hjälp")}${off("+","Hjälp")}${digits(["7","8","9"])}
+          ${off("◇","Överfall")}${off("◇","Överfall")}${digits(["*","0","#"])}
+          <div class="functions"><button type="button" class="action" data-action="home">Skalskydd</button><button type="button" class="action" data-action="away">Tillkoppla</button><button type="button" class="action" data-action="disarm">Frånkoppla</button>${off("↻","Övrig funktion")}${off("⇥","Snabbutgång")}</div>`;
+        this.shadowRoot.innerHTML = `<style>${CSS}${FULL_CSS}</style><ha-card class="full"><div class="scope"></div><div class="case">
+          <div class="row">${lcd}${sr}</div><div class="light-strip"></div><div class="divider"></div>
+          <div class="controls">${controls}</div>
+          <div class="feedback"><div class="masked" aria-label="Inmatad kod, maskerad"></div><div class="message" aria-live="polite"></div></div>
+          <div class="confirmation"></div><div class="confirm-row"><button type="button" data-confirm hidden>Bekräfta</button><button type="button" data-cancel hidden>Avbryt</button></div>
+          <div class="note">Ange kod · välj funktion · bekräfta • * raderar • # frånkopplar</div>
+        </div></ha-card>`;
+      }
       const $ = (s) => this.shadowRoot.querySelector(s);
-      this._el = { row: $(".row"), ink: $(".ink"), live: $(".sr"), lamps: [...this.shadowRoot.querySelectorAll("[data-lamp]")] };
+      this._el = { row: $(".row"), ink: $(".ink"), live: $(".sr"), lamps: [...this.shadowRoot.querySelectorAll("[data-lamp]")], scope: $(".scope") };
       this._lcd = null;
       $(".ghost").setAttribute("d", Array.from({ length: 32 }, (_, i) => `M${(i % 16) * 6} ${(i >> 4) * ROW_PITCH}h4.9v${8 * DOT_H}h-4.9z`).join(""));
       this.shadowRoot.querySelectorAll("[data-step]").forEach((b) => b.addEventListener("click", () => this.turnPage(Number(b.dataset.step))));
+      if (this.fullLayout) {
+        this.shadowRoot.querySelectorAll("[data-digit]").forEach((b) => b.addEventListener("click", () => this.inputKey(b.dataset.digit)));
+        this.shadowRoot.querySelectorAll("[data-action]").forEach((b) => b.addEventListener("click", () => this.selectAction(b.dataset.action)));
+        $("[data-confirm]").addEventListener("click", () => this.commitAction());
+        $("[data-cancel]").addEventListener("click", () => this.cancelAction());
+      }
     }
 
     render() {
@@ -397,6 +569,7 @@
       });
       this._el.row.classList.toggle("offline", v.offline);
       this._el.row.classList.toggle("alarm", v.alarm);
+      this.renderKeypad();
     }
   }
 
